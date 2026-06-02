@@ -1,0 +1,430 @@
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x010103); 
+        
+        const baseFogColor = 0x010103;
+        const baseFogDensity = 0.006;
+        scene.fog = new THREE.FogExp2(baseFogColor, baseFogDensity); 
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 400);
+        const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        container.appendChild(renderer.domElement);
+
+        const mCanvas = document.getElementById('minimap-canvas');
+        const mCtx = mCanvas.getContext('2d');
+        const flashOverlay = document.getElementById('lightning-flash');
+
+        const player = {
+            name: "Tester", hp: 100, stamina: 100,
+            pos: new THREE.Vector3(0, 0, 130),
+            rotation: new THREE.Vector2(0, 0),
+            velocity: new THREE.Vector3(),
+            isGrounded: true, isRunning: false, graphicsHigh: true, flashlightOn: true
+        };
+
+        const world = {
+            size: 360, mountainRadius: 140, mountainMaxHeight: 115,
+            weather: 'Clear', weatherTimer: 0, globalTime: 0,
+            rainSystem: null, rainCount: 350
+        };
+
+        // --- SISTEM BOT SERIGALA KABUT (AI ECOSYSTEM) ---
+        const wolf = {
+            mesh: null,
+            pos: new THREE.Vector3(30, 0, 40),
+            angle: 0,
+            speed: 4.8,
+            state: "PATROL", 
+            patrolRadius: 40,
+            spawnCenter: new THREE.Vector3(30, 0, 40),
+            patrolTimer: 0
+        };
+
+        const joystickInput = new THREE.Vector2();
+        const obstacles = [];
+
+        const terrainGeom = new THREE.PlaneGeometry(world.size, world.size, 80, 80); 
+        terrainGeom.rotateX(-Math.PI / 2);
+
+        const posAttr = terrainGeom.attributes.position;
+        const colors = [];
+
+        for (let i = 0; i < posAttr.count; i++) {
+            let x = posAttr.getX(i);
+            let z = posAttr.getZ(i);
+            let dist = Math.sqrt(x*x + z*z);
+            let y = 0;
+
+            if (dist < world.mountainRadius) {
+                let factor = (world.mountainRadius - dist) / world.mountainRadius;
+                y = Math.pow(factor, 1.3) * world.mountainMaxHeight;
+                if (dist < 20) { 
+                    y -= ((20 - dist) / 20) * 30; 
+                }
+                y += Math.sin(x * 0.35) * Math.cos(z * 0.35) * 2.2; 
+            } else {
+                y = (Math.sin(x * 0.1) + Math.cos(z * 0.1)) * 1.0;
+            }
+            posAttr.setY(i, y);
+
+            let r, g, b;
+            if (y > 75) { 
+                r = 0.08; g = 0.09; b = 0.12; 
+            } else if (y > 35) {
+                r = 0.12; g = 0.13; b = 0.15; 
+            } else {
+                r = 0.02; g = 0.07; b = 0.06; 
+            }
+            colors.push(r, g, b);
+        }
+        terrainGeom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        terrainGeom.computeVertexNormals();
+
+        const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.98 });
+        const terrain = new THREE.Mesh(terrainGeom, terrainMat);
+        scene.add(terrain);
+
+        function getTerrainHeight(x, z) {
+            let dist = Math.sqrt(x*x + z*z);
+            if (dist > world.mountainRadius) return (Math.sin(x * 0.1) + Math.cos(z * 0.1)) * 1.0;
+            let factor = (world.mountainRadius - dist) / world.mountainRadius;
+            let y = Math.pow(factor, 1.3) * world.mountainMaxHeight;
+            if (dist < 20) y -= ((20 - dist) / 20) * 30;
+            return y + Math.sin(x * 0.35) * Math.cos(z * 0.35) * 2.2;
+        }
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.02); scene.add(ambientLight);
+        const skyLight = new THREE.DirectionalLight(0x3344aa, 0.12); skyLight.position.set(-30, 100, -30); scene.add(skyLight);
+        const lavaGlow = new THREE.PointLight(0xff2200, 3.0, 90); lavaGlow.position.set(0, world.mountainMaxHeight - 28, 0); scene.add(lavaGlow);
+
+        const flashlight = new THREE.SpotLight(0xfff7d1, 3.5, 75, Math.PI / 5, 0.5, 1.0);
+        scene.add(flashlight);
+        scene.add(flashlight.target);
+
+        const lavaGeo = new THREE.CylinderGeometry(10, 10, 1, 20);
+        const lavaMat = new THREE.MeshStandardMaterial({ color: 0xff3300, emissive: 0xff1100, roughness: 0.3 });
+        const lava = new THREE.Mesh(lavaGeo, lavaMat);
+        lava.position.set(0, world.mountainMaxHeight - 28, 0);
+        scene.add(lava);
+
+        // MEMBUAT ELEMENT VISUAL SERIGALA KABUT
+        function createWolfMesh() {
+            const wolfGroup = new THREE.Group();
+            
+            // Badan Serigala
+            const bodyGeo = new THREE.BoxGeometry(1.2, 1.0, 2.2);
+            const wMat = new THREE.MeshStandardMaterial({ color: 0x111116, roughness: 0.9 });
+            const bodyMesh = new THREE.Mesh(bodyGeo, wMat);
+            bodyMesh.position.y = 0.6;
+            wolfGroup.add(bodyMesh);
+
+            // Kepala & Mata Merah
+            const headGeo = new THREE.BoxGeometry(0.8, 0.7, 1.0);
+            const headMesh = new THREE.Mesh(headGeo, wMat);
+            headMesh.position.set(0, 1.1, 1.2);
+            wolfGroup.add(headMesh);
+
+            const eyeGeo = new THREE.BoxGeometry(0.15, 0.15, 0.15);
+            const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+            const leftEye = new THREE.Mesh(eyeGeo, eyeMat); leftEye.position.set(0.35, 1.2, 1.6);
+            const rightEye = new THREE.Mesh(eyeGeo, eyeMat); rightEye.position.set(-0.35, 1.2, 1.6);
+            wolfGroup.add(leftEye); wolfGroup.add(rightEye);
+
+            scene.add(wolfGroup);
+            wolf.mesh = wolfGroup;
+        }
+        createWolfMesh();
+
+        function generateHutanBencana() {
+            const trunkGeo = new THREE.CylinderGeometry(0.1, 0.25, 3.2, 5);
+            const leafGeo = new THREE.ConeGeometry(1.2, 3.0, 5);
+            const trunkMat = new THREE.MeshStandardMaterial({ color: 0x120f0e });
+            const leafMat = new THREE.MeshStandardMaterial({ color: 0x0a100c, roughness: 0.9 });
+
+            for (let i = 0; i < 150; i++) {
+                let rx = (Math.random() - 0.5) * 220;
+                let rz = (Math.random() - 0.5) * 220;
+                let ry = getTerrainHeight(rx, rz);
+                if (ry > 60 || ry < 2) continue;
+
+                const tree = new THREE.Group();
+                const t = new THREE.Mesh(trunkGeo, trunkMat); t.position.y = 1.6; tree.add(t);
+                const l = new THREE.Mesh(leafGeo, leafMat); l.position.y = 3.3; tree.add(l);
+                tree.position.set(rx, ry, rz);
+                scene.add(tree);
+                obstacles.push({ pos: new THREE.Vector3(rx, ry, rz), radius: 1.2 });
+            }
+        }
+        generateHutanBencana();
+
+        const rainGeo = new THREE.BufferGeometry();
+        const rainPos = new Float32Array(world.rainCount * 3);
+        for(let i=0; i<world.rainCount*3; i+=3) {
+            rainPos[i] = (Math.random() - 0.5) * 180;
+            rainPos[i+1] = Math.random() * 80 + 20;
+            rainPos[i+2] = (Math.random() - 0.5) * 180;
+        }
+        rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+        const rainMat = new THREE.PointsMaterial({ color: 0x66ccff, size: 0.4, transparent: true, opacity: 0.5 });
+        world.rainSystem = new THREE.Points(rainGeo, rainMat);
+        world.rainSystem.visible = false;
+        scene.add(world.rainSystem);
+
+        // LOGIKA KECERDASAN BUATAN (AI) SERIGALA KABUT
+        function updateWolfAI(delta) {
+            if (!wolf.mesh) return;
+
+            let distToPlayer = wolf.pos.distanceTo(player.pos);
+
+            if (wolf.state === "PATROL") {
+                wolf.patrolTimer += delta;
+                if (wolf.patrolTimer > 4) {
+                    wolf.angle = Math.random() * Math.PI * 2;
+                    wolf.patrolTimer = 0;
+                }
+                
+                wolf.pos.x += Math.sin(wolf.angle) * 2.5 * delta;
+                wolf.pos.z += Math.cos(wolf.angle) * 2.5 * delta;
+                wolf.mesh.rotation.y = wolf.angle + Math.PI;
+
+                if (distToPlayer < 35) {
+                    wolf.state = "CHASE";
+                    document.getElementById('radar-ui').innerText = "🚨 DIKEJAR SERIGALA!";
+                    document.getElementById('radar-ui').style.color = "#ff0033";
+                }
+            } 
+            else if (wolf.state === "CHASE") {
+                let direction = new THREE.Vector3().subVectors(player.pos, wolf.pos).normalize();
+                wolf.pos.x += direction.x * wolf.speed * delta;
+                wolf.pos.z += direction.z * wolf.speed * delta;
+                wolf.mesh.rotation.y = Math.atan2(direction.x, direction.z);
+
+                if (distToPlayer < 2.5) {
+                    player.hp -= delta * 30; 
+                }
+
+                if (distToPlayer > 55) {
+                    wolf.state = "PATROL";
+                    document.getElementById('radar-ui').innerText = "AWAS SERIGALA";
+                    document.getElementById('radar-ui').style.color = "#ff3355";
+                }
+            }
+
+            wolf.pos.y = getTerrainHeight(wolf.pos.x, wolf.pos.z);
+            wolf.mesh.position.copy(wolf.pos);
+        }
+
+        function updateEngineCuaca(delta) {
+            world.globalTime += delta;
+            world.weatherTimer += delta;
+
+            if (world.weatherTimer > 20) {
+                if (world.weather === 'Clear') {
+                    world.weather = 'Stormy';
+                    document.getElementById('weather-ui').innerText = "⚡ BADAI PETIR";
+                    document.getElementById('weather-ui').style.color = "#ff3355";
+                    world.rainSystem.visible = true;
+                } else {
+                    world.weather = 'Clear';
+                    document.getElementById('weather-ui').innerText = "Cerah Berawan";
+                    document.getElementById('weather-ui').style.color = "#00ddff";
+                    world.rainSystem.visible = false;
+                }
+                world.weatherTimer = 0;
+            }
+
+            if (world.weather === 'Stormy') {
+                const positions = world.rainSystem.geometry.attributes.position.array;
+                for (let i = 1; i < positions.length; i += 3) {
+                    positions[i] -= 45 * delta; 
+                    if (positions[i] < getTerrainHeight(positions[i-1], positions[i+1])) {
+                        positions[i] = Math.random() * 60 + 40; 
+                    }
+                }
+                world.rainSystem.geometry.attributes.position.needsUpdate = true;
+
+                if (Math.random() < 0.007) {
+                    flashOverlay.style.opacity = "0.7";
+                    setTimeout(() => { flashOverlay.style.opacity = "0"; }, 60);
+                }
+            }
+
+            let heightFactor = Math.max(0, player.pos.y / world.mountainMaxHeight);
+            let targetDensity = baseFogDensity + (heightFactor * 0.024); 
+            if (world.weather === 'Stormy') targetDensity += 0.01; 
+            scene.fog.density = THREE.MathUtils.lerp(scene.fog.density, targetDensity, 0.05);
+        }
+
+        function drawRadarMap() {
+            mCtx.clearRect(0, 0, 120, 120);
+            let cx = 60, cy = 60, r = 55, scale = 0.35;
+
+            mCtx.beginPath(); mCtx.arc(cx, cy, r, 0, Math.PI * 2);
+            mCtx.fillStyle = 'rgba(4, 5, 12, 0.85)'; mCtx.fill();
+            mCtx.lineWidth = 1.5; mCtx.strokeStyle = '#00ddff'; mCtx.stroke();
+
+            let wX = cx + (wolf.pos.x - player.pos.x) * scale;
+            let wY = cy + (wolf.pos.z - player.pos.z) * scale;
+            if (Math.sqrt((wX-cx)**2 + (wY-cy)**2) < r) {
+                mCtx.beginPath(); mCtx.arc(wX, wY, 4, 0, Math.PI * 2);
+                mCtx.fillStyle = '#ff0033'; mCtx.fill();
+            }
+
+            mCtx.beginPath(); mCtx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+            mCtx.fillStyle = '#ffcc00'; mCtx.fill();
+
+            mCtx.beginPath(); let len = 8; let angle = -player.rotation.y + Math.PI;
+            mCtx.moveTo(cx + Math.sin(angle) * len, cy + Math.cos(angle) * len);
+            mCtx.lineTo(cx + Math.sin(angle + 2.4) * 3.5, cy + Math.cos(angle + 2.4) * 3.5);
+            mCtx.lineTo(cx + Math.sin(angle - 2.4) * 3.5, cy + Math.cos(angle - 2.4) * 3.5);
+            mCtx.closePath(); mCtx.fillStyle = '#ffffff'; mCtx.fill();
+        }
+
+        const lookZone = document.getElementById('touch-look-zone');
+        let lookId = null; let lx = 0, ly = 0;
+
+        lookZone.addEventListener('touchstart', (e) => {
+            for(let t of e.changedTouches) {
+                if(t.clientX > window.innerWidth / 2) { lookId = t.identifier; lx = t.clientX; ly = t.clientY; break; }
+            }
+        });
+        lookZone.addEventListener('touchmove', (e) => {
+            for(let t of e.touches) {
+                if(t.identifier === lookId) {
+                    let dx = t.clientX - lx; let dy = t.clientY - ly;
+                    player.rotation.y -= dx * 0.0035; player.rotation.x -= dy * 0.0035;
+                    player.rotation.x = Math.max(-Math.PI/2.4, Math.min(Math.PI/2.4, player.rotation.x));
+                    lx = t.clientX; ly = t.clientY;
+                }
+            }
+        });
+
+        const jsZone = document.getElementById('joystick-zone'); const jsKnob = document.getElementById('joystick-knob');
+        let jsId = null;
+        jsZone.addEventListener('touchstart', (e) => { jsId = e.changedTouches[0].identifier; });
+        jsZone.addEventListener('touchmove', (e) => {
+            for(let t of e.touches) {
+                if(t.identifier === jsId) {
+                    let r = jsZone.getBoundingClientRect();
+                    let cx = r.left + r.width/2; let cy = r.top + r.height/2;
+                    let mx = t.clientX - cx; let my = t.clientY - cy;
+                    let d = Math.sqrt(mx*mx + my*my); let maxD = 35;
+                    if(d > maxD) { mx = (mx/d)*maxD; my = (my/d)*maxD; }
+                    jsKnob.style.transform = `translate(${mx}px, ${my}px)`;
+                    joystickInput.set(mx / maxD, -my / maxD);
+                }
+            }
+        });
+        function resetJoystick() { jsKnob.style.transform = 'translate(0px, 0px)'; joystickInput.set(0, 0); jsId = null; }
+        jsZone.addEventListener('touchend', resetJoystick); jsZone.addEventListener('touchcancel', resetJoystick);
+
+        document.getElementById('btn-jump').addEventListener('touchstart', () => {
+            if(player.isGrounded) { player.velocity.y = 0.22; player.isGrounded = false; }
+        });
+        const rBtn = document.getElementById('btn-run');
+        rBtn.addEventListener('touchstart', () => {
+            player.isRunning = !player.isRunning;
+            rBtn.style.background = player.isRunning ? "rgba(0, 221, 255, 0.3)" : "rgba(255, 255, 255, 0.05)";
+        });
+
+        const gBtn = document.getElementById('btn-graphics');
+        gBtn.addEventListener('touchstart', () => {
+            player.graphicsHigh = !player.graphicsHigh;
+            if(player.graphicsHigh) {
+                renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+                gBtn.style.borderColor = "#ff9900"; gBtn.style.color = "#ff9900";
+            } else {
+                renderer.setPixelRatio(0.9); 
+                gBtn.style.borderColor = "#00ddff"; gBtn.style.color = "#00ddff";
+            }
+        });
+
+        const fBtn = document.getElementById('btn-flashlight');
+        fBtn.addEventListener('touchstart', () => {
+            player.flashlightOn = !player.flashlightOn;
+            flashlight.visible = player.flashlightOn;
+            document.getElementById('flashlight-ui').innerText = player.flashlightOn ? "AKTIF" : "MATI";
+            document.getElementById('flashlight-ui').style.color = player.flashlightOn ? "#ffcc00" : "#8fa0b0";
+            fBtn.style.background = player.flashlightOn ? "rgba(255, 204, 0, 0.2)" : "rgba(255, 255, 255, 0.05)";
+        });
+
+        function updateFisikaMekanik(delta) {
+            let speed = player.isRunning && player.stamina > 10 ? 0.24 : 0.12;
+            if (player.isRunning && joystickInput.length() > 0) player.stamina -= delta * 14;
+            else if (player.stamina < 100) player.stamina += delta * 10;
+            player.stamina = Math.max(0, Math.min(100, player.stamina));
+
+            let f = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0,1,0), player.rotation.y);
+            let s = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0,1,0), player.rotation.y);
+            let dir = f.multiplyScalar(joystickInput.y).add(s.multiplyScalar(joystickInput.x));
+
+            let nextP = player.pos.clone().add(dir.multiplyScalar(speed));
+
+            let hit = false;
+            for(let obs of obstacles) {
+                if (nextP.distanceTo(obs.pos) < obs.radius) { hit = true; break; }
+            }
+            if(!hit && Math.abs(nextP.x) < world.size/2 && Math.abs(nextP.z) < world.size/2) {
+                player.pos.x = nextP.x; player.pos.z = nextP.z;
+            }
+
+            let gHeight = getTerrainHeight(player.pos.x, player.pos.z);
+            player.velocity.y -= 0.55 * delta;
+            player.pos.y += player.velocity.y;
+
+            if (player.pos.y <= gHeight) {
+                player.pos.y = gHeight; player.velocity.y = 0; player.isGrounded = true;
+            }
+
+            if (player.pos.y > 80 && Math.sqrt(player.pos.x**2 + player.pos.z**2) < 35) {
+                player.hp -= delta * 15;
+            }
+            
+            if (player.hp <= 0) {
+                alert("Kamu pingsan! Dievakuasi tim medis ke zona aman kaki gunung.");
+                player.hp = 100; player.pos.set(0, 0, 130);
+                wolf.pos.set(30, 0, 40); wolf.state = "PATROL";
+                document.getElementById('radar-ui').innerText = "AWAS SERIGALA";
+                document.getElementById('radar-ui').style.color = "#ff3355";
+            }
+
+            camera.rotation.set(0,0,0);
+            camera.rotation.set(player.rotation.x, player.rotation.y, 0, 'YXZ');
+            camera.position.set(player.pos.x, player.pos.y + 1.65, player.pos.z);
+
+            flashlight.position.copy(camera.position);
+            let targetVector = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+            flashlight.target.position.copy(camera.position).add(targetVector);
+
+            document.getElementById('hp-bar').style.width = player.hp + "%";
+            document.getElementById('stamina-bar').style.width = player.stamina + "%";
+            document.getElementById('alt-val').innerText = Math.floor(player.pos.y * 25 + 450); 
+        }
+
+        const clock = new THREE.Clock();
+        function coreRenderEngine() {
+            requestAnimationFrame(coreRenderEngine);
+            const delta = Math.min(clock.getDelta(), 0.1);
+
+            updateEngineCuaca(delta);
+            updateWolfAI(delta); 
+            updateFisikaMekanik(delta);
+            drawRadarMap();
+
+            renderer.render(scene, camera);
+        }
+
+        document.getElementById('btn-start').addEventListener('click', () => {
+            player.name = document.getElementById('username-input').value || "Alpha_Tester";
+            document.getElementById('player-name-ui').innerText = player.name;
+            document.getElementById('start-screen').style.display = 'none';
+            clock.start();
+            coreRenderEngine();
+        });
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
